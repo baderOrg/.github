@@ -1,0 +1,40 @@
+name: Backend request
+description: A field, endpoint or rule that an app or panel needs from the backend.
+title: "<short ask>"
+labels: ["type:backend-request"]
+projects: ["baderOrg/1"]
+body:
+  - type: dropdown
+    id: from
+    attributes:
+      label: Raised by
+      options: [customer-app, merchant-app, admin]
+    validations: { required: true }
+  - type: input
+    id: needed_by
+    attributes:
+      label: Needed by
+      description: The screen or feature and its spec key, e.g. screens/home/main.
+    validations: { required: true }
+  - type: textarea
+    id: today
+    attributes:
+      label: Today
+      description: What the backend returns or does now, with evidence (openapi or code at a short sha, file:line).
+    validations: { required: true }
+  - type: textarea
+    id: ask
+    attributes:
+      label: Ask
+      description: The exact change and a sample response.
+    validations: { required: true }
+  - type: textarea
+    id: until_then
+    attributes:
+      label: Until then
+      description: What the app does meanwhile.
+  - type: textarea
+    id: report_back
+    attributes:
+      label: Report back
+      value: "Field / route names and the backend sha; close with `Fixes #N` in the commit that reaches `main`, or close as not planned with the reason."

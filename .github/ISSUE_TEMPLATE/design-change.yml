@@ -1,0 +1,37 @@
+name: Design change
+description: A Figma change (missing state, variant, token, tap area) that an app needs.
+title: "<component or screen>: <change>"
+labels: ["type:design-change"]
+projects: ["baderOrg/1"]
+body:
+  - type: dropdown
+    id: from
+    attributes:
+      label: Raised by
+      options: [customer-app, merchant-app, admin]
+    validations: { required: true }
+  - type: input
+    id: where
+    attributes:
+      label: Component / screens and node ids
+    validations: { required: true }
+  - type: textarea
+    id: today
+    attributes:
+      label: Today, with evidence
+      description: The .spec.md path and exact line, or the PNG it was seen in.
+    validations: { required: true }
+  - type: textarea
+    id: wanted
+    attributes:
+      label: Wanted
+    validations: { required: true }
+  - type: textarea
+    id: do_not_touch
+    attributes:
+      label: Do not touch
+  - type: textarea
+    id: report_back
+    attributes:
+      label: Report back
+      description: Component and variant names, tokens used.
