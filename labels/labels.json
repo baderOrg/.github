@@ -9,5 +9,6 @@
   { "name": "bound:customer-app", "color": "bfdadc", "description": "The customer app has bound this fix" },
   { "name": "bound:merchant-app", "color": "bfdadc", "description": "The merchant app has bound this fix" },
   { "name": "bound:merchant-web", "color": "bfdadc", "description": "The merchant web has bound this fix" },
-  { "name": "bound:website", "color": "bfdadc", "description": "The website has bound this fix" }
+  { "name": "bound:website", "color": "bfdadc", "description": "The website has bound this fix" },
+  { "name": "bound:admin", "color": "bfdadc", "description": "The admin panel has bound this fix" }
 ]
