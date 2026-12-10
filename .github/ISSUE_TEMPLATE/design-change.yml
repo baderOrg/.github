@@ -1,7 +1,8 @@
 name: Design change
 description: A Figma change (missing state, variant, token, tap area) that an app needs.
 title: "<component or screen>: <change>"
-labels: ["type:design-change"]
+type: Design change
+assignees: [ayman-elslamony]
 projects: ["baderOrg/1"]
 body:
   - type: dropdown

@@ -5,11 +5,20 @@
 | Label | Meaning |
 |---|---|
 | `from:<customer-app \| merchant-app \| admin \| design>` | who raised the issue |
-| `type:backend-request` | another part needs a backend field, endpoint or rule |
-| `type:design-change` | an app needs a Figma change (app to design) |
-| `type:design-sync` | Figma changed and the app must apply it (design to app; the app runs `npx devkit design sync`) |
-| `type:bug` | something works wrong |
 | `bound:<app>` | that app has used the fix |
+
+**What kind of issue it is goes in the issue type, not in a label** (2026-12-10). The org's issue types are:
+- `Backend request`: another part needs a backend field, endpoint or rule;
+- `Design change`: an app needs a Figma change (app to design);
+- `Design sync`: Figma changed and the app must apply it (design to app);
+- `Bug`: something works wrong;
+- `Task` and `Feature`: GitHub's defaults, for a repo's own work.
+
+**Assignee by area:** the backend (`dotnet-bader-backend`) goes to `ahmedelkhyary`; design and the apps go to `ayman-elslamony`. The issue forms set the type and the assignee themselves. With the CLI, use `gh issue create --type "<type>" --assignee <login>`.
+
+**Relationships:** an issue that waits on another is marked "blocked by" that issue, and a large request is split into sub-issues. Do not use a link in the text for this.
+
+The old `type:` labels stay on old issues as history. New issues do not get them.
 
 ## A new repo
 

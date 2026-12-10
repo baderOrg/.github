@@ -3,10 +3,6 @@
   { "name": "from:merchant-app", "color": "5319e7", "description": "Raised by the merchant app" },
   { "name": "from:admin", "color": "0e8a16", "description": "Raised by the admin panel" },
   { "name": "from:design", "color": "f9d0c4", "description": "Raised by the design (figma-bader-app)" },
-  { "name": "type:backend-request", "color": "fbca04", "description": "A backend field, endpoint or rule another part needs" },
-  { "name": "type:design-change", "color": "c5def5", "description": "A Figma change another part needs" },
-  { "name": "type:design-sync", "color": "bfd4f2", "description": "Figma changed; the app must apply it (devkit design sync)" },
-  { "name": "type:bug", "color": "d73a4a", "description": "Something works wrong; evidence attached" },
   { "name": "bound:customer-app", "color": "bfdadc", "description": "The customer app has bound this fix" },
   { "name": "bound:merchant-app", "color": "bfdadc", "description": "The merchant app has bound this fix" }
 ]

@@ -1,7 +1,8 @@
 name: Backend request
 description: A field, endpoint or rule that an app or panel needs from the backend.
 title: "<short ask>"
-labels: ["type:backend-request"]
+type: Backend request
+assignees: [ahmedelkhyary]
 projects: ["baderOrg/1"]
 body:
   - type: dropdown
