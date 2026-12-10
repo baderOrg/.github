@@ -3,6 +3,11 @@
   { "name": "from:merchant-app", "color": "5319e7", "description": "Raised by the merchant app" },
   { "name": "from:admin", "color": "0e8a16", "description": "Raised by the admin panel" },
   { "name": "from:design", "color": "f9d0c4", "description": "Raised by the design (figma-bader-app)" },
+  { "name": "from:merchant-web", "color": "c2e0c6", "description": "Raised by the merchant web (nextjs-bader-merchant-web)" },
+  { "name": "from:website", "color": "d4c5f9", "description": "Raised by the public website (nextjs-bader-website)" },
+  { "name": "from:backend", "color": "fef2c0", "description": "Raised by the backend (dotnet-bader-backend)" },
   { "name": "bound:customer-app", "color": "bfdadc", "description": "The customer app has bound this fix" },
-  { "name": "bound:merchant-app", "color": "bfdadc", "description": "The merchant app has bound this fix" }
+  { "name": "bound:merchant-app", "color": "bfdadc", "description": "The merchant app has bound this fix" },
+  { "name": "bound:merchant-web", "color": "bfdadc", "description": "The merchant web has bound this fix" },
+  { "name": "bound:website", "color": "bfdadc", "description": "The website has bound this fix" }
 ]

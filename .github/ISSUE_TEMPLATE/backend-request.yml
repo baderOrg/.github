@@ -9,7 +9,13 @@ body:
     id: from
     attributes:
       label: Raised by
-      options: [customer-app, merchant-app, admin]
+      options: [customer-app, merchant-app, merchant-web, website, admin, design, backend]
+    validations: { required: true }
+  - type: input
+    id: screen
+    attributes:
+      label: Screen link
+      description: The Figma link of the screen (with node-id), so the other side sees what the user sees. Add the screen's PNG link if there is one. A request with no screen link is not raised.
     validations: { required: true }
   - type: input
     id: needed_by
@@ -38,4 +44,4 @@ body:
     id: report_back
     attributes:
       label: Report back
-      value: "Field / route names and the backend sha; close with `Fixes #N` in the commit that reaches `main`, or close as not planned with the reason."
+      value: "Field / route names and the backend sha, plus anything the app needs to use the fix: a sample request and response, error codes, auth and roles, limits and paging, edge cases, and how to try it. Close with `Fixes #N` in the pull request or commit that reaches `main`, or close as not planned with the reason."

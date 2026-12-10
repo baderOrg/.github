@@ -1,0 +1,31 @@
+# Keeps the board labels (labels/labels.json) the same in every repo of baderOrg: on a change to the file,
+# every Monday (to catch a new repo), and on demand. It only creates or updates labels; it never deletes one.
+# Needs the secret LABELS_TOKEN: a fine-grained token owned by baderOrg with "Issues: read and write" on all
+# repositories (the default GITHUB_TOKEN can only reach this repo).
+name: Sync board labels
+
+on:
+  push:
+    branches: [main]
+    paths: [labels/labels.json, labels/sync-labels.sh]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the token
+        env:
+          LABELS_TOKEN: ${{ secrets.LABELS_TOKEN }}
+        run: |
+          if [ -z "$LABELS_TOKEN" ]; then
+            echo "::error::The secret LABELS_TOKEN is missing. Add it under Settings → Secrets and variables → Actions (see the comment at the top of this file)."
+            exit 1
+          fi
+      - name: Sync every repo
+        env:
+          GH_TOKEN: ${{ secrets.LABELS_TOKEN }}
+        run: bash labels/sync-labels.sh --all

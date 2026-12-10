@@ -9,7 +9,13 @@ body:
     id: from
     attributes:
       label: Raised by
-      options: [customer-app, merchant-app, admin]
+      options: [customer-app, merchant-app, merchant-web, website, admin, design, backend]
+    validations: { required: true }
+  - type: input
+    id: screen
+    attributes:
+      label: Screen link
+      description: The Figma link of the screen (with node-id), so the other side sees what the user sees. Add the screen's PNG link if there is one. A request with no screen link is not raised.
     validations: { required: true }
   - type: input
     id: where
@@ -36,3 +42,4 @@ body:
     attributes:
       label: Report back
       description: Component and variant names, tokens used.
+      value: "Component and variant names, node ids and Figma links, the tokens used, and the screens it reaches, plus anything the app needs to apply it (a removed property, a changed node id, a new variant axis). Close with `Fixes #N` in the pull request or commit that reaches `main`, or close as not planned with the reason."
