@@ -27,6 +27,7 @@ tracked in chat, in a pasted prompt or in a local list.
 | `labels/README.md` | The full rules: issue types, labels, assignees, the screen link, the closing comment, relationships. |
 | `.github/workflows/sync-labels.yml` | Runs the label sync on every change to `labels.json`, every Monday, and on demand. |
 | `claude/hooks/sync-workspace.py` | Claude Code `SessionStart` hook: keeps the workspace `CLAUDE.md` (the folder that holds every repo) a copy of its source in the private vault. Installed by the vault's `setup-machine` prompt. |
+| `claude/CLAUDE-MD-STRUCTURE.md` | Where new agent knowledge goes in any repo (`CLAUDE.md`, `.claude/rules/`, `docs/`), and the steps to add or edit a rule. `claude/check-claude-md.mjs` enforces it. |
 | `claude/hooks/context-size.py` | Claude Code `UserPromptSubmit` hook: past 150k tokens of context, tells Claude to finish the request and ask for `/clear`. Every turn re-sends the whole context, so long sessions are the main cost. |
 | `claude/check-claude-md.mjs` | Reports a `CLAUDE.md` over 200 lines, or one growing a dated feature log. |
 | `.github/workflows/check-claude-md.yml` | Reusable, report only: a repo calls it to run that check on its pull requests. |
