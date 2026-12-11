@@ -136,10 +136,12 @@ export function ignored(p, cfg) {
 
 // Splits a command into segments (on && || ; | & and newlines). Each segment is a list of
 // {w: word} and {op: '>'} (an output redirect; the next word is its target); a segment followed
-// by a pipe carries `pipe: true`.
+// by a pipe carries `pipe: true`. A bash heredoc body (`<<EOF` ... `EOF`) is skipped: it is data
+// for the command, not commands.
 export function tokenize(cmd, ps = false) {
   const esc = ps ? '`' : '\\';
   const segs = [[]];
+  const heredocs = [];
   let cur = '';
   let has = false;
   let q = null;
@@ -157,7 +159,33 @@ export function tokenize(cmd, ps = false) {
     if (c === '"' || c === "'") { q = c; has = true; continue; }
     if (c === esc && n !== undefined && (ps || /[\s"'\\;&|<>]/.test(n))) { cur += n; has = true; i++; continue; }
     if (/\s/.test(c) && c !== '\n') { push(); continue; }
+    if (!ps && c === '<' && n === '<' && cmd[i + 2] !== '<') {
+      push();
+      let j = i + 2;
+      const strip = cmd[j] === '-';
+      if (strip) j++;
+      while (cmd[j] === ' ' || cmd[j] === '\t') j++;
+      let d = '';
+      while (j < cmd.length && !/[\s;&|<>()]/.test(cmd[j])) { if (!`"'\\`.includes(cmd[j])) d += cmd[j]; j++; }
+      if (d) heredocs.push({ d, strip });
+      i = j - 1;
+      continue;
+    }
     if (c === '\n' || c === ';' || c === '|' || (c === '&' && n !== '>')) {
+      if (c === '\n' && heredocs.length) {
+        let j = i + 1;
+        for (const h of heredocs) {
+          while (j < cmd.length) {
+            let e = cmd.indexOf('\n', j);
+            if (e < 0) e = cmd.length;
+            const line = cmd.slice(j, e);
+            j = e + 1;
+            if ((h.strip ? line.replace(/^\t+/, '') : line) === h.d) break;
+          }
+        }
+        heredocs.length = 0;
+        i = Math.min(j, cmd.length) - 1;
+      }
       push();
       const pipe = c === '|' && n !== '|';
       if ((c === '|' || c === '&') && n === c) i++;

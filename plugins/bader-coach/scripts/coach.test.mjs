@@ -214,6 +214,13 @@ test('Windows-style paths parse', () => {
   assert.equal(findRepo('C:\\Users\\a\\repo-b\\lib\\new.dart', io), 'C:\\Users\\a\\repo-b');
 });
 
+test('a heredoc body is data, not commands', () => {
+  assert.equal(blanketGit("git commit -F - <<'EOF'\ngit add -A\nEOF"), false);
+  assert.equal(blanketGit('cat <<-EOF > notes.txt\n\tgit commit -a\n\tEOF\ngit add -A'), true, 'a command after the body counts');
+  assert.deepEqual(bashWriteTargets(`cat <<EOF > ${B}/f\nhi > ${A}/x\nEOF`, A), [`${B}/f`]);
+  assert.equal(blanketGit('cat <<< "git add -A"'), false, 'a here-string is one word');
+});
+
 test('tokenize keeps quoted text whole and splits on operators', () => {
   const segs = tokenize(`git commit -m "a && b" && echo 'x; y' 2>&1 | tee out.txt`);
   assert.equal(segs.length, 3);
