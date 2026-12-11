@@ -1,0 +1,24 @@
+name: Check CLAUDE.md size
+
+# Reusable. A repo calls it with:
+#   jobs:
+#     claude-md:
+#       uses: baderOrg/.github/.github/workflows/check-claude-md.yml@main
+# Report only: a finding shows on the run, it never blocks a merge.
+
+on:
+  workflow_call:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Fetch the shared check
+        run: curl -fsSL https://raw.githubusercontent.com/baderOrg/.github/main/claude/check-claude-md.mjs -o "$RUNNER_TEMP/check-claude-md.mjs"
+      - name: Check
+        run: node "$RUNNER_TEMP/check-claude-md.mjs" .
