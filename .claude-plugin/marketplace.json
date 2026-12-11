@@ -1,0 +1,12 @@
+{
+  "name": "baderOrg",
+  "description": "Claude Code plugins shared by every Bader repo.",
+  "owner": { "name": "baderOrg" },
+  "plugins": [
+    {
+      "name": "bader-coach",
+      "source": "./plugins/bader-coach",
+      "description": "Warns when Claude Code is used against the org rules or the costly way."
+    }
+  ]
+}

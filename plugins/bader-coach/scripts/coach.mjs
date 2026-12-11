@@ -1,0 +1,454 @@
+#!/usr/bin/env node
+// bader-coach: a PreToolUse hook that warns when Claude is used the costly or the wrong way.
+//
+// Rules (README.md has the full table and the reasons):
+//   R1  Edit/Write/NotebookEdit on a file in another repo than the session's first cwd   -> ask
+//   R1b a Bash command that writes into another repo                                      -> tell
+//   R2  git add -A, git add ., git commit -a                                              -> ask
+//   R3  more than N Read/Grep calls into one other repo                                   -> tell
+//   R4  cat/less/type of one file over N KB                                               -> tell
+//   R5  N or more get_screenshot/use_figma calls                                          -> tell
+//
+// Config, last one wins: DEFAULTS, then ~/.claude/coach.json (user), then
+// <session repo>/.claude/coach.json (team). Shape: {"off": ["R3"], "R3": {"limit": 30}, "ignore": ["~/x"]}.
+// State: <os tmpdir>/claude-coach/<session_id>.json. Each warning is given once per session per subject.
+// Every warning given appends one line to ~/.claude/coach-log.jsonl (date, rule, repos; no file content).
+// Fail open: any error prints nothing and exits 0. No child processes, no dependencies.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const DEFAULTS = {
+  off: [],
+  ignore: [],
+  R3: { limit: 15 },
+  R4: { kb: 100 },
+  R5: { limit: 25, rules: '' },
+  context: { limit: 150000 },
+};
+
+const STATE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const GIT_WRITE = new Set(['add', 'commit', 'push', 'merge', 'rebase', 'reset', 'checkout', 'switch',
+  'stash', 'apply', 'am', 'cherry-pick', 'revert', 'rm', 'mv', 'restore', 'pull', 'tag', 'branch']);
+
+// ---------- environment (overridable in tests) ----------
+
+export function homeDir() {
+  return process.env.COACH_HOME || os.homedir();
+}
+
+function stateDir() {
+  return process.env.COACH_STATE_DIR || path.join(os.tmpdir(), 'claude-coach');
+}
+
+export const IO = {
+  exists: (p) => { try { fs.statSync(p); return true; } catch { return false; } },
+  isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+  read: (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } },
+  real: (p) => { try { return fs.realpathSync.native(p); } catch { return p; } },
+  size: (p) => { try { const s = fs.statSync(p); return s.isFile() ? s.size : -1; } catch { return -1; } },
+};
+
+// ---------- paths ----------
+
+const WIN_ABS = /^[A-Za-z]:[\\/]|^\\\\/;
+
+export function pathFor(p) {
+  return WIN_ABS.test(p) ? path.win32 : path;
+}
+
+export function isAbs(p) {
+  return typeof p === 'string' && (p.startsWith('/') || WIN_ABS.test(p) || p === '~' || p.startsWith('~/'));
+}
+
+export function expand(p, base) {
+  if (!p) return p;
+  if (p === '~' || p.startsWith('~/')) p = path.join(homeDir(), p.slice(1));
+  // Git Bash on Windows writes C:\x as /c/x.
+  if (process.platform === 'win32' && /^\/[A-Za-z]\//.test(p)) p = `${p[1]}:\\${p.slice(3)}`;
+  const P = pathFor(p);
+  if (P.isAbsolute(p)) return P.normalize(p);
+  return base ? pathFor(base).resolve(base, p) : p;
+}
+
+function same(a, b) {
+  if (!a || !b) return false;
+  return WIN_ABS.test(a) || process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function under(p, dir) {
+  if (!p || !dir) return false;
+  const P = pathFor(dir);
+  const rel = P.relative(dir, p);
+  return rel === '' || (!rel.startsWith('..') && !P.isAbsolute(rel));
+}
+
+// The repo that holds a path: walk up to a `.git`. A worktree's `.git` file points at
+// <main>/.git/worktrees/<name>, so a worktree counts as its main repo. A new file maps to its
+// nearest existing parent. Returns null outside any repo.
+export function findRepo(p, io = IO) {
+  if (!p) return null;
+  const P = pathFor(p);
+  let dir = P.resolve(p);
+  while (!io.exists(dir)) {
+    const up = P.dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+  dir = io.real(dir);
+  for (;;) {
+    const g = P.join(dir, '.git');
+    if (io.exists(g)) {
+      if (io.isDir(g)) return dir;
+      const m = /gitdir:\s*(.+)/.exec(io.read(g));
+      if (m) {
+        let gd = m[1].trim();
+        if (!pathFor(gd).isAbsolute(gd)) gd = P.resolve(dir, gd);
+        const i = gd.replace(/\\/g, '/').lastIndexOf('/worktrees/');
+        if (i > 0) return pathFor(gd).dirname(gd.slice(0, i));
+      }
+      return dir;
+    }
+    const up = P.dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
+export function ignored(p, cfg) {
+  const h = homeDir();
+  // COACH_DEFAULT_IGNORE replaces the built-in list (tests set it, because their fixtures live in tmp).
+  const builtIn = process.env.COACH_DEFAULT_IGNORE !== undefined
+    ? process.env.COACH_DEFAULT_IGNORE.split(path.delimiter).filter(Boolean)
+    : [os.tmpdir(), '/tmp', path.join(h, '.claude'), path.join(h, '.config')];
+  const roots = [...builtIn, ...(cfg.ignore || []).map((x) => expand(x))];
+  return roots.some((r) => under(p, r));
+}
+
+// ---------- shell parsing (enough for the rules, not a full shell) ----------
+
+// Splits a command into segments (on && || ; | & and newlines). Each segment is a list of
+// {w: word} and {op: '>'} (an output redirect; the next word is its target).
+export function tokenize(cmd) {
+  const segs = [[]];
+  let cur = '';
+  let has = false;
+  let q = null;
+  const seg = () => segs[segs.length - 1];
+  const push = () => { if (has) seg().push({ w: cur }); cur = ''; has = false; };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    const n = cmd[i + 1];
+    if (q) {
+      if (c === q) q = null;
+      else if (c === '\\' && q === '"' && n !== undefined && '"\\$`'.includes(n)) { cur += n; i++; }
+      else cur += c;
+      continue;
+    }
+    if (c === '"' || c === "'") { q = c; has = true; continue; }
+    if (c === '\\' && n !== undefined && /[\s"'\\;&|<>]/.test(n)) { cur += n; has = true; i++; continue; }
+    if (/\s/.test(c) && c !== '\n') { push(); continue; }
+    if (c === '\n' || c === ';' || c === '|' || (c === '&' && n !== '>')) {
+      push();
+      if ((c === '|' || c === '&') && n === c) i++;
+      if (seg().length) segs.push([]);
+      continue;
+    }
+    if (c === '>' || (c === '&' && n === '>')) {
+      if (c === '&') i++;
+      if (/^\d+$/.test(cur)) { cur = ''; has = false; } else push();
+      if (cmd[i + 1] === '>') i++;
+      if (cmd[i + 1] === '&') { // 2>&1: a fd, not a file
+        i++;
+        while (/\d/.test(cmd[i + 1] || '')) i++;
+        continue;
+      }
+      seg().push({ op: '>' });
+      continue;
+    }
+    if (c === '<') { push(); seg().push({ op: '<' }); continue; }
+    cur += c;
+    has = true;
+  }
+  push();
+  return segs.filter((s) => s.length);
+}
+
+// One segment as {cmd, args, redirects}: env assignments and sudo dropped, the input redirect's
+// file dropped, output redirect targets collected.
+function shape(segment) {
+  const words = [];
+  const redirects = [];
+  for (let i = 0; i < segment.length; i++) {
+    const t = segment[i];
+    if (t.op) {
+      const nx = segment[i + 1];
+      if (nx && nx.w !== undefined) { if (t.op === '>') redirects.push(nx.w); i++; }
+      continue;
+    }
+    words.push(t.w);
+  }
+  while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'sudo')) words.shift();
+  return { cmd: words[0] || '', args: words.slice(1), redirects };
+}
+
+function gitParts(args) {
+  let dir = null;
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) {
+    if (args[i] === '-C') { dir = args[i + 1]; i += 2; continue; }
+    if (args[i] === '-c') { i += 2; continue; }
+    i++;
+  }
+  return { dir, sub: args[i] || '', rest: args.slice(i + 1) };
+}
+
+const base = (c) => c.replace(/\\/g, '/').split('/').pop();
+
+// R2: a blanket stage or commit.
+export function blanketGit(cmd) {
+  for (const s of tokenize(cmd)) {
+    const { cmd: c, args } = shape(s);
+    if (base(c) !== 'git') continue;
+    const { sub, rest } = gitParts(args);
+    if (sub === 'add' && rest.some((a) => a === '-A' || a === '--all' || a === '.')) return true;
+    if (sub === 'commit') {
+      for (let i = 0; i < rest.length; i++) {
+        const a = rest[i];
+        if (a === '-m' || a === '-F' || a === '-C' || a === '-c') { i++; continue; }
+        if (a === '--all' || /^-[A-Za-z]*a[A-Za-z]*$/.test(a)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+// R1b: the paths a command writes into. Relative targets resolve against a `cd <abs> &&` before
+// them; with no such cd they are the session's own repo and are left out.
+export function bashWriteTargets(cmd) {
+  const out = [];
+  let cdDir = null;
+  const add = (p) => {
+    if (!p) return;
+    if (isAbs(p)) out.push(expand(p));
+    else if (cdDir) out.push(expand(p, cdDir));
+  };
+  for (const s of tokenize(cmd)) {
+    const { cmd: c, args, redirects } = shape(s);
+    const name = base(c);
+    if (name === 'cd') { cdDir = args[0] && isAbs(args[0]) ? expand(args[0]) : cdDir; continue; }
+    redirects.forEach(add);
+    const files = args.filter((a) => !a.startsWith('-'));
+    if (name === 'tee') files.forEach(add);
+    if (name === 'sed' && args.some((a) => a === '--in-place' || /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place='))) {
+      files.slice(1).forEach(add);
+    }
+    if (name === 'git') {
+      const { dir, sub } = gitParts(args);
+      if (GIT_WRITE.has(sub)) {
+        if (dir) add(dir);
+        else if (cdDir) out.push(cdDir);
+      }
+    }
+  }
+  return out.filter((p) => p && !p.startsWith('/dev/'));
+}
+
+// R4: files a pager or cat dumps whole.
+export function dumpedFiles(cmd, cwd) {
+  const out = [];
+  let cdDir = null;
+  for (const s of tokenize(cmd)) {
+    const { cmd: c, args } = shape(s);
+    const name = base(c);
+    if (name === 'cd') { cdDir = args[0] ? expand(args[0], cdDir || cwd) : cdDir; continue; }
+    if (!['cat', 'less', 'type'].includes(name)) continue;
+    for (const a of args) if (!a.startsWith('-')) out.push(expand(a, cdDir || cwd));
+  }
+  return out;
+}
+
+// ---------- config, state, log ----------
+
+function readJson(p) {
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; }
+}
+
+export function loadConfig(repo) {
+  const cfg = JSON.parse(JSON.stringify(DEFAULTS));
+  const files = [path.join(homeDir(), '.claude', 'coach.json')];
+  if (repo) files.push(pathFor(repo).join(repo, '.claude', 'coach.json'));
+  for (const f of files) {
+    const j = readJson(f);
+    if (!j || typeof j !== 'object') continue;
+    for (const [k, v] of Object.entries(j)) {
+      if (k === 'off' || k === 'ignore') { if (Array.isArray(v)) cfg[k] = [...new Set([...cfg[k], ...v])]; }
+      else if (k === 'on') { if (Array.isArray(v)) cfg.off = cfg.off.filter((r) => !v.includes(r)); }
+      else if (v && typeof v === 'object' && !Array.isArray(v)) cfg[k] = { ...(cfg[k] || {}), ...v };
+    }
+  }
+  return cfg;
+}
+
+function stateFile(sid) {
+  return path.join(stateDir(), `${String(sid || 'nosession').replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
+}
+
+function prune(dir) {
+  try {
+    const now = Date.now();
+    for (const f of fs.readdirSync(dir)) {
+      const p = path.join(dir, f);
+      try { if (now - fs.statSync(p).mtimeMs > STATE_MAX_AGE_MS) fs.unlinkSync(p); } catch { /* next */ }
+    }
+  } catch { /* fail open */ }
+}
+
+export function loadState(sid, cwd) {
+  const f = stateFile(sid);
+  const s = readJson(f);
+  if (s && typeof s === 'object') return s;
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  prune(path.dirname(f));
+  const first = cwd ? IO.real(cwd) : null;
+  return { firstCwd: first, repo: first ? findRepo(first) : null, given: {}, counts: {}, isNew: true };
+}
+
+export function saveState(sid, s) {
+  delete s.isNew;
+  const f = stateFile(sid);
+  const tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(s));
+  fs.renameSync(tmp, f);
+}
+
+export function logFire(entry) {
+  try {
+    const f = path.join(homeDir(), '.claude', 'coach-log.jsonl');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.appendFileSync(f, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`);
+  } catch { /* fail open */ }
+}
+
+const repoName = (r) => (r ? pathFor(r).basename(r) : '');
+
+// ---------- the rules ----------
+
+export const MESSAGES = {
+  R1: (t, h) => `bader-coach (R1): الملف ده في ريبو ${t}، والجلسة دي مفتوحة على ${h}. شغل ${t} يتعمل في chat مفتوح على فولدره، عشان الـ CLAUDE.md والـ rules والـ MCP بتوعه يتحمّلوا والـ context يفضل صغير. تكمل هنا برضه؟`,
+  R1b: (t, h) => `bader-coach (R1b): الأمر ده بيكتب في ريبو ${t}، والجلسة مفتوحة على ${h}. الأفضل تفتح chat على فولدر ${t}.`,
+  R2: () => 'bader-coach (R2): قاعدة الشركة: الـ commit بـ pathspecs صريحة، من غير git add -A ولا git add . ولا git commit -a، عشان شغل تاني ما يدخلش في نفس الـ commit. تكمل برضه؟',
+  R3: (t, n) => `bader-coach (R3): أكتر من ${n} قراءة من ريبو ${t} في الجلسة دي. لو الشغل هناك افتح chat على الريبو ده؛ ولو محتاج حقيقة واحدة اقراها بالـ path من مصدرها.`,
+  R4: (f, kb) => `bader-coach (R4): الملف ${f} حجمه ${kb}KB، والـ cat/less بيدخله كله في الـ context. استخدم Read بـ offset/limit أو grep.`,
+  R5: (n, rules) => `bader-coach (R5): ${n} نداء get_screenshot/use_figma في الجلسة دي، وكل screenshot بيكبّر الـ context.${rules ? ` راجع قواعد Figma في ${rules}.` : ''} فكّر تخلّص الخطوة وتبدأ جلسة جديدة.`,
+};
+
+// Returns the hook's JSON output, or null for silence.
+export function run(input) {
+  if (!input || input.hook_event_name && input.hook_event_name !== 'PreToolUse') return null;
+  const tool = input.tool_name || '';
+  const ti = input.tool_input || {};
+  const sid = input.session_id;
+  const cwd = input.cwd || process.cwd();
+  const state = loadState(sid, cwd);
+  const cfg = loadConfig(state.repo);
+  const on = (r) => !cfg.off.includes(r);
+  const fired = [];
+  // The first call of a session saves its first cwd, so a later cd does not move it.
+  let dirty = Boolean(state.isNew);
+
+  const fire = (rule, level, subject, msg, extra = {}) => {
+    const key = `${rule}:${subject}`;
+    if (state.given[key]) return;
+    state.given[key] = 1;
+    dirty = true;
+    fired.push({ rule, level, msg });
+    logFire({ rule, level, repo: repoName(state.repo), ...extra });
+  };
+  const otherRepo = (p) => {
+    if (!state.repo || !p || ignored(p, cfg)) return null;
+    const r = findRepo(p);
+    return r && !same(r, state.repo) ? r : null;
+  };
+
+  if (EDIT_TOOLS.has(tool) && on('R1')) {
+    const p = expand(ti.file_path || ti.notebook_path, cwd);
+    const r = otherRepo(p);
+    if (r) fire('R1', 'ask', r, MESSAGES.R1(repoName(r), repoName(state.repo)), { target: repoName(r) });
+  }
+
+  if (tool === 'Bash' && typeof ti.command === 'string') {
+    const c = ti.command;
+    if (on('R1b')) {
+      for (const p of bashWriteTargets(c)) {
+        const r = otherRepo(p);
+        if (r) fire('R1b', 'tell', r, MESSAGES.R1b(repoName(r), repoName(state.repo)), { target: repoName(r) });
+      }
+    }
+    if (on('R2') && blanketGit(c)) fire('R2', 'ask', state.repo || cwd, MESSAGES.R2());
+    if (on('R4')) {
+      const limit = Number(cfg.R4.kb) * 1024;
+      for (const f of dumpedFiles(c, cwd)) {
+        const size = IO.size(f);
+        if (size > limit) fire('R4', 'tell', f, MESSAGES.R4(pathFor(f).basename(f), Math.round(size / 1024)));
+      }
+    }
+  }
+
+  if ((tool === 'Read' || tool === 'Grep') && on('R3')) {
+    const p = expand(tool === 'Read' ? ti.file_path : (ti.path || cwd), cwd);
+    const r = otherRepo(p);
+    if (r) {
+      const key = `R3:${r}`;
+      state.counts[key] = (state.counts[key] || 0) + 1;
+      dirty = true;
+      const limit = Number(cfg.R3.limit);
+      if (state.counts[key] > limit) fire('R3', 'tell', r, MESSAGES.R3(repoName(r), limit), { target: repoName(r) });
+    }
+  }
+
+  if (/__(get_screenshot|use_figma)$/.test(tool) && on('R5')) {
+    state.counts.R5 = (state.counts.R5 || 0) + 1;
+    dirty = true;
+    const limit = Number(cfg.R5.limit);
+    if (state.counts.R5 >= limit) fire('R5', 'tell', 'session', MESSAGES.R5(state.counts.R5, cfg.R5.rules));
+  }
+
+  if (dirty) saveState(sid, state);
+  if (!fired.length) return null;
+
+  const hso = { hookEventName: 'PreToolUse' };
+  const out = { hookSpecificOutput: hso };
+  const asks = fired.filter((f) => f.level === 'ask');
+  const tells = fired.filter((f) => f.level === 'tell');
+  if (asks.length) {
+    hso.permissionDecision = 'ask';
+    hso.permissionDecisionReason = asks.map((f) => f.msg).join('\n');
+  }
+  if (tells.length) {
+    out.systemMessage = tells.map((f) => f.msg).join('\n');
+    hso.additionalContext = out.systemMessage;
+  }
+  return out;
+}
+
+export async function readStdin() {
+  let raw = '';
+  for await (const chunk of process.stdin) raw += chunk;
+  return raw;
+}
+
+function isMain() {
+  try { return IO.real(fileURLToPath(import.meta.url)) === IO.real(path.resolve(process.argv[1] || '')); } catch { return false; }
+}
+
+if (isMain()) {
+  try {
+    const out = run(JSON.parse(await readStdin()));
+    if (out) process.stdout.write(JSON.stringify(out));
+  } catch { /* fail open */ }
+  process.exitCode = 0;
+}

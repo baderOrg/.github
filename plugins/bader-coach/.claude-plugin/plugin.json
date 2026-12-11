@@ -1,0 +1,8 @@
+{
+  "name": "bader-coach",
+  "version": "1.0.0",
+  "description": "Warns when Claude Code is used against the Bader org rules or the costly way: editing another repo from this chat, blanket git staging, heavy reads, big dumps, long Figma sessions, a large context.",
+  "author": { "name": "baderOrg" },
+  "repository": "https://github.com/baderOrg/.github",
+  "hooks": "./hooks/hooks.json"
+}
