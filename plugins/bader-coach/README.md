@@ -43,7 +43,8 @@ update is not picked up.
 ## The rules
 
 The session's repo is the repo of the session's **first** working folder; a later `cd` does not move it.
-A git worktree counts as its main repo. In a Bash command, a relative path counts from the shell's
+A git worktree counts as its main repo. The shell rules (R1b, R2, R4) read both the Bash tool and the PowerShell tool, which Claude Code uses
+by default on Windows. In a shell command, a relative path counts from the shell's
 current folder, so a shell left in another repo by an earlier `cd` counts as that repo.
 
 How often:
@@ -55,10 +56,10 @@ How often:
 | # | When | Level | Why |
 |---|---|---|---|
 | R1 | Edit, Write or NotebookEdit on a file in another repo than the session's | ask | That repo's `CLAUDE.md`, rules and MCP never load here, and the context grows fast. Work on a repo from a chat opened on its folder. |
-| R1b | A Bash command that writes into another repo (`sed -i`, `>`, `tee`, `git -C <path> commit`, `cd <path> &&` then a write) | tell | Same reason, for the shell route. |
+| R1b | A Bash or PowerShell command that writes into another repo (`>`, `tee`, `sed -i`, `cp`/`mv`/`rm`/`mkdir`/`touch`, `Set-Content`, `Out-File`, `Copy-Item`, `Remove-Item`, `New-Item`, a git write with `-C <path>`, or any of these after `cd <path>`) | tell | Same reason, for the shell route. |
 | R2 | `git add .`, `git add -A` or `--all` with no pathspec, `git commit -a` | ask | Org rule: commits name explicit pathspecs, so unrelated work never lands in the same commit. |
 | R3 | More than 15 Read or Grep calls into one other repo in a session | tell | Reading a whole other repo fills the context. Read the one fact by path, or open a chat there. |
-| R4 | `cat`, `less` or `type` of one file over 100 KB, when its output is not piped or redirected | tell | The whole file enters the context; `Read` with `offset`/`limit` or `grep` does not. |
+| R4 | `cat`, `less`, `type` or `Get-Content` of one file over 100 KB, when its output is not piped, redirected or cut with `-Head`/`-Tail` | tell | The whole file enters the context; `Read` with `offset`/`limit` or `grep` does not. |
 | R5 | 25 or more `get_screenshot` / `use_figma` calls in a session | tell | Every screenshot grows the context; long Figma sessions are the costliest. |
 | CTX | The context passes 150k tokens (checked when a prompt is sent) | tell | Every turn re-sends the whole context. Finish the request, then `/clear`. |
 

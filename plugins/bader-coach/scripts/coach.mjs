@@ -3,10 +3,10 @@
 //
 // Rules (README.md has the full table and the reasons):
 //   R1  Edit/Write/NotebookEdit on a file in another repo than the session's first cwd   -> ask
-//   R1b a Bash command that writes into another repo                                      -> tell
-//   R2  git add -A, git add ., git commit -a                                              -> ask
+//   R1b a Bash or PowerShell command that writes into another repo                        -> tell
+//   R2  git add -A (no pathspec), git add ., git commit -a                                -> ask
 //   R3  more than N Read/Grep calls into one other repo                                   -> tell
-//   R4  cat/less/type of one file over N KB                                               -> tell
+//   R4  cat/less/type/Get-Content of one file over N KB                                   -> tell
 //   R5  N or more get_screenshot/use_figma calls                                          -> tell
 //
 // Config, last one wins: DEFAULTS, then ~/.claude/coach.json (user), then
@@ -137,7 +137,8 @@ export function ignored(p, cfg) {
 // Splits a command into segments (on && || ; | & and newlines). Each segment is a list of
 // {w: word} and {op: '>'} (an output redirect; the next word is its target); a segment followed
 // by a pipe carries `pipe: true`.
-export function tokenize(cmd) {
+export function tokenize(cmd, ps = false) {
+  const esc = ps ? '`' : '\\';
   const segs = [[]];
   let cur = '';
   let has = false;
@@ -149,12 +150,12 @@ export function tokenize(cmd) {
     const n = cmd[i + 1];
     if (q) {
       if (c === q) q = null;
-      else if (c === '\\' && q === '"' && n !== undefined && '"\\$`'.includes(n)) { cur += n; i++; }
+      else if (c === esc && q === '"' && n !== undefined && (ps || '"\\$`'.includes(n))) { cur += n; i++; }
       else cur += c;
       continue;
     }
     if (c === '"' || c === "'") { q = c; has = true; continue; }
-    if (c === '\\' && n !== undefined && /[\s"'\\;&|<>]/.test(n)) { cur += n; has = true; i++; continue; }
+    if (c === esc && n !== undefined && (ps || /[\s"'\\;&|<>]/.test(n))) { cur += n; has = true; i++; continue; }
     if (/\s/.test(c) && c !== '\n') { push(); continue; }
     if (c === '\n' || c === ';' || c === '|' || (c === '&' && n !== '>')) {
       push();
@@ -165,7 +166,7 @@ export function tokenize(cmd) {
     }
     if (c === '>' || (c === '&' && n === '>')) {
       if (c === '&') i++;
-      if (/^\d+$/.test(cur)) { cur = ''; has = false; } else push();
+      if (/^(\d+|\*)$/.test(cur)) { cur = ''; has = false; } else push();
       if (cmd[i + 1] === '>') i++;
       if (cmd[i + 1] === '&') { // 2>&1: a fd, not a file
         i++;
@@ -212,11 +213,34 @@ function gitParts(args) {
   return { dir, sub: args[i] || '', rest: args.slice(i + 1) };
 }
 
-const base = (c) => c.replace(/\\/g, '/').split('/').pop();
+const base = (c) => c.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.exe$/, '');
+const CD = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
+// Commands whose operands are all written: rm, touch, mkdir and their PowerShell names.
+const WRITE_ALL = new Set(['rm', 'rmdir', 'touch', 'mkdir', 'remove-item', 'ri', 'del', 'erase', 'rd', 'new-item', 'ni', 'md']);
+// Commands whose first operand (or -Path/-FilePath/-LiteralPath) is written.
+const WRITE_FIRST = new Set(['set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content', 'clc']);
+// Commands whose last operand (or -Destination) is written.
+const WRITE_LAST = new Set(['cp', 'mv', 'copy', 'move', 'copy-item', 'cpi', 'move-item', 'mi', 'rename-item', 'rni', 'ren']);
+const PATH_PARAMS = /^-(path|filepath|literalpath|destination)$/i;
+const VALUE_PARAMS = /^-(value|encoding|itemtype|name|newname|filter|include|exclude|width|delimiter|t|m|mode)$/i;
+
+// Positional operands, skipping flags and the values of known named parameters.
+function operands(args) {
+  const named = [];
+  const pos = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (PATH_PARAMS.test(a)) { if (args[i + 1] !== undefined) named.push(args[i + 1]); i++; continue; }
+    if (VALUE_PARAMS.test(a)) { i++; continue; }
+    if (a.startsWith('-')) continue;
+    pos.push(a);
+  }
+  return { named, pos };
+}
 
 // R2: a blanket stage or commit.
-export function blanketGit(cmd) {
-  for (const s of tokenize(cmd)) {
+export function blanketGit(cmd, ps = false) {
+  for (const s of tokenize(cmd, ps)) {
     const { cmd: c, args } = shape(s);
     if (base(c) !== 'git') continue;
     const { sub, rest } = gitParts(args);
@@ -238,7 +262,7 @@ export function blanketGit(cmd) {
 
 // R1b: the paths a command writes into. Relative paths resolve against a `cd <dir> &&` before
 // them, else against the shell's current folder (cwd), which a cd in an earlier call may have moved.
-export function bashWriteTargets(cmd, cwd) {
+export function bashWriteTargets(cmd, cwd, ps = false) {
   const out = [];
   let cdDir = cwd || null;
   const add = (p) => {
@@ -246,18 +270,32 @@ export function bashWriteTargets(cmd, cwd) {
     if (isAbs(p)) out.push(expand(p));
     else if (cdDir) out.push(expand(p, cdDir));
   };
-  for (const s of tokenize(cmd)) {
+  for (const s of tokenize(cmd, ps)) {
     const { cmd: c, args, redirects } = shape(s);
     const name = base(c);
-    if (name === 'cd') { if (args[0] && args[0] !== '-') cdDir = expand(args[0], cdDir); continue; }
+    if (CD.has(name)) {
+      const { named, pos } = operands(args);
+      const d = named[0] || pos[0];
+      if (d && d !== '-') cdDir = expand(d, cdDir);
+      continue;
+    }
     redirects.forEach(add);
-    if (name === 'tee') args.filter((a) => !a.startsWith('-')).forEach(add);
+    if (name === 'tee' || name === 'tee-object') args.filter((a) => !a.startsWith('-')).forEach(add);
+    if (WRITE_ALL.has(name)) { const { named, pos } = operands(args); [...named, ...pos].forEach(add); }
+    if (WRITE_FIRST.has(name)) { const { named, pos } = operands(args); add(named[0] || pos[0]); }
+    if (WRITE_LAST.has(name)) {
+      const { named, pos } = operands(args);
+      const dest = args.findIndex((a) => /^(-destination|-t|--target-directory)$/i.test(a));
+      if (dest >= 0) add(args[dest + 1]);
+      else if (pos.length > 1) add(pos[pos.length - 1]);
+      else if (!named.length && pos.length === 1 && (name === 'rename-item' || name === 'rni' || name === 'ren')) add(pos[0]);
+    }
     if (name === 'sed' && args.some((a) => a === '--in-place' || /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place='))) {
       sedFiles(args).forEach(add);
     }
     if (name === 'git') {
-      const { dir, sub } = gitParts(args);
-      if (GIT_WRITE.has(sub)) {
+      const { dir, sub, rest } = gitParts(args);
+      if (GIT_WRITE.has(sub) && !(sub === 'stash' && /^(list|show)$/.test(rest[0] || ''))) {
         if (dir) add(dir);
         else if (cdDir) out.push(cdDir);
       }
@@ -282,15 +320,24 @@ function sedFiles(args) {
 
 // R4: files cat or a pager dumps whole into the output. Piped or redirected output does not reach
 // the context whole, so it is left out.
-export function dumpedFiles(cmd, cwd) {
+const DUMP = new Set(['cat', 'less', 'type', 'gc', 'get-content']);
+
+export function dumpedFiles(cmd, cwd, ps = false) {
   const out = [];
   let cdDir = null;
-  for (const s of tokenize(cmd)) {
+  for (const s of tokenize(cmd, ps)) {
     const { cmd: c, args, redirects, pipe } = shape(s);
     const name = base(c);
-    if (name === 'cd') { if (args[0] && args[0] !== '-') cdDir = expand(args[0], cdDir || cwd); continue; }
-    if (!['cat', 'less', 'type'].includes(name) || pipe || redirects.length) continue;
-    for (const a of args) if (!a.startsWith('-')) out.push(expand(a, cdDir || cwd));
+    if (CD.has(name)) {
+      const { named, pos } = operands(args);
+      const d = named[0] || pos[0];
+      if (d && d !== '-') cdDir = expand(d, cdDir || cwd);
+      continue;
+    }
+    if (!DUMP.has(name) || pipe || redirects.length) continue;
+    if (args.some((a) => /^-(head|tail|totalcount|first|last)$/i.test(a))) continue;
+    const { named, pos } = operands(args);
+    for (const a of [...named, ...pos]) out.push(expand(a, cdDir || cwd));
   }
   return out;
 }
@@ -334,7 +381,11 @@ function prune(dir) {
 export function loadState(sid, cwd) {
   const f = stateFile(sid);
   const s = readJson(f);
-  if (s && typeof s === 'object') return s;
+  if (s && typeof s === 'object' && !Array.isArray(s)) {
+    if (!s.given || typeof s.given !== 'object') s.given = {};
+    if (!s.counts || typeof s.counts !== 'object') s.counts = {};
+    return s;
+  }
   fs.mkdirSync(path.dirname(f), { recursive: true });
   prune(path.dirname(f));
   const first = cwd ? IO.real(cwd) : null;
@@ -418,18 +469,19 @@ export function run(input) {
     if (r) fire('R1', 'ask', r, MESSAGES.R1(repoName(r), repoName(state.repo)), { target: repoName(r) });
   }
 
-  if (tool === 'Bash' && typeof ti.command === 'string') {
+  if ((tool === 'Bash' || tool === 'PowerShell') && typeof ti.command === 'string') {
     const c = ti.command;
+    const ps = tool === 'PowerShell';
     if (on('R1b')) {
-      for (const p of bashWriteTargets(c, cwd)) {
+      for (const p of bashWriteTargets(c, cwd, ps)) {
         const r = otherRepo(p);
         if (r) fire('R1b', 'tell', r, MESSAGES.R1b(repoName(r), repoName(state.repo)), { target: repoName(r) });
       }
     }
-    if (on('R2') && blanketGit(c)) fire('R2', 'ask', state.repo || cwd, MESSAGES.R2());
+    if (on('R2') && blanketGit(c, ps)) fire('R2', 'ask', state.repo || cwd, MESSAGES.R2());
     if (on('R4')) {
       const limit = Number(cfg.R4.kb) * 1024;
-      for (const f of dumpedFiles(c, cwd)) {
+      for (const f of dumpedFiles(c, cwd, ps)) {
         const size = IO.size(f);
         if (size > limit) fire('R4', 'tell', f, MESSAGES.R4(pathFor(f).basename(f), Math.round(size / 1024)));
       }
@@ -479,8 +531,10 @@ export async function readStdin() {
   return raw;
 }
 
+// Compared by file name: a full-path compare can miss on Windows (drive-letter case, short names),
+// and a miss would turn the hook off without a word.
 function isMain() {
-  try { return IO.real(fileURLToPath(import.meta.url)) === IO.real(path.resolve(process.argv[1] || '')); } catch { return false; }
+  return path.basename(process.argv[1] || '') === path.basename(fileURLToPath(import.meta.url));
 }
 
 if (isMain()) {

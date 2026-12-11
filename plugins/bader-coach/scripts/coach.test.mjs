@@ -94,6 +94,35 @@ test('R1b tells on a Bash write into another repo', () => {
   }
 });
 
+test('R1b: cp, mv, rm, mkdir and touch into another repo', () => {
+  for (const cmd of [`cp a.txt ${B}/lib/`, `mv ${A}/x ${B}/y`, `cp -t ${B} a b`, `rm -f ${B}/x`, `mkdir -p ${B}/new/dir`, `touch ${B}/t`]) {
+    assert.ok(bashWriteTargets(cmd, A).some((p) => p.startsWith(B)), cmd);
+  }
+  for (const cmd of [`cp ${B}/x ${A}/y`, `mkdir -m 755 ${A}/d`]) {
+    assert.ok(!bashWriteTargets(cmd, A).some((p) => p.startsWith(B)), cmd);
+  }
+});
+
+test('PowerShell: the shell rules apply to the PowerShell tool too', () => {
+  const ps = (cmd) => pre(session(), 'PowerShell', { command: cmd });
+  assert.match(ps(`Set-Content -Path "${B}/x.txt" -Value 'hi'`).systemMessage, /R1b/);
+  assert.match(ps(`Set-Location ${B}; git commit -m x -- a`).systemMessage, /R1b/);
+  assert.match(ps(`Copy-Item a.txt -Destination ${B}`).systemMessage, /R1b/);
+  assert.match(ps(`"x" | Out-File ${B}/o.txt`).systemMessage, /R1b/);
+  assert.equal(ps('git add -A').hookSpecificOutput.permissionDecision, 'ask');
+  assert.match(ps('Get-Content big.json').systemMessage, /R4/);
+  assert.equal(ps('Get-Content big.json -Tail 20'), null);
+  assert.equal(ps(`Get-ChildItem ${B}`), null);
+  assert.deepEqual(bashWriteTargets('Set-Content "C:\\a\\repo-b\\x.txt" v', null, true), ['C:\\a\\repo-b\\x.txt']);
+});
+
+test('a state file from an older version still works', () => {
+  const s = session();
+  fs.mkdirSync(path.join(root, 'state'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'state', `${s}.json`), JSON.stringify({ firstCwd: A, repo: A }));
+  assert.equal(pre(s, 'Edit', { file_path: path.join(B, 'x') }).hookSpecificOutput.permissionDecision, 'ask');
+});
+
 test('R1b: a shell left in another repo by an earlier cd counts', () => {
   const s = session();
   pre(s, 'Bash', { command: 'git status' });
@@ -101,7 +130,7 @@ test('R1b: a shell left in another repo by an earlier cd counts', () => {
 });
 
 test('R1b stays silent on reads and on writes at home', () => {
-  for (const cmd of [`grep -rn foo ${B}`, `cat ${B}/x > ${A}/copy`, `git -C ${B} log --oneline`, `git -C ${B} branch -a`,
+  for (const cmd of [`grep -rn foo ${B}`, `cat ${B}/x > ${A}/copy`, `git -C ${B} log --oneline`, `git -C ${B} branch -a`, `git -C ${B} stash list`,
     'echo x > notes.txt', `ls ${B} 2>&1 >/dev/null`, `sed -n '1,5p' ${B}/f`, `sed -i -e '/a/d' ${A}/f`]) {
     assert.equal(pre(session(), 'Bash', { command: cmd }), null, cmd);
   }
