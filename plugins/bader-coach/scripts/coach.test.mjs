@@ -39,14 +39,23 @@ function hook(script, input) {
 
 const session = () => `s${++n}`;
 const pre = (sid, tool_name, tool_input, cwd = A) => hook(COACH, { session_id: sid, hook_event_name: 'PreToolUse', cwd, tool_name, tool_input });
+const post = (sid, tool_name, tool_input, cwd = A) => hook(COACH, { session_id: sid, hook_event_name: 'PostToolUse', cwd, tool_name, tool_input });
 
-test('R1 asks on an edit in another repo, once, and not in its own repo', () => {
+test('R1 asks on an edit in another repo, and not in its own repo', () => {
   const s = session();
   assert.equal(pre(s, 'Edit', { file_path: path.join(A, 'small.txt') }), null);
   const out = pre(s, 'Write', { file_path: path.join(B, 'lib', 'new-file.dart') });
   assert.equal(out.hookSpecificOutput.permissionDecision, 'ask');
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /R1/);
-  assert.equal(pre(s, 'Edit', { file_path: path.join(B, 'lib', 'x.dart') }), null, 'repeat stays silent');
+});
+
+test('R1 asks again after a no, and stays silent once an edit there ran', () => {
+  const s = session();
+  const edit = { file_path: path.join(B, 'lib', 'x.dart') };
+  assert.equal(pre(s, 'Edit', edit).hookSpecificOutput.permissionDecision, 'ask');
+  assert.equal(pre(s, 'Edit', edit).hookSpecificOutput.permissionDecision, 'ask', 'no PostToolUse: the person said no');
+  assert.equal(post(s, 'Edit', edit), null);
+  assert.equal(pre(s, 'Edit', { file_path: path.join(B, 'y') }), null, 'after a yes, silent for that repo');
 });
 
 test('R1: the session repo is the first cwd, a later cd does not move it', () => {
@@ -79,22 +88,33 @@ test('R1b tells on a Bash write into another repo', () => {
   assert.ok(out.systemMessage.includes('R1b'));
   assert.equal(out.hookSpecificOutput.permissionDecision, undefined);
   assert.equal(pre(s, 'Bash', { command: `echo hi > ${path.join(B, 'y')}` }), null, 'once per repo');
-  for (const cmd of [`echo x | tee ${B}/f`, `git -C ${B} commit -m "x"`, `cd ${B} && echo x > f.txt`, `cd "${B}" && git push`]) {
+  for (const cmd of [`echo x | tee ${B}/f`, `git -C ${B} commit -m "x"`, `cd ${B} && echo x > f.txt`, `cd "${B}" && git push`,
+    'cd ../repo-b && git commit -m x', `sed -i -e '/a/d' -e '/b/d' ${B}/f.txt`]) {
     assert.ok(pre(session(), 'Bash', { command: cmd })?.systemMessage.includes('R1b'), cmd);
   }
 });
 
+test('R1b: a shell left in another repo by an earlier cd counts', () => {
+  const s = session();
+  pre(s, 'Bash', { command: 'git status' });
+  assert.ok(pre(s, 'Bash', { command: 'git commit -m x -- lib/a.dart' }, B)?.systemMessage.includes('R1b'));
+});
+
 test('R1b stays silent on reads and on writes at home', () => {
-  for (const cmd of [`grep -rn foo ${B}`, `cat ${B}/x > ${A}/copy`, `git -C ${B} log --oneline`, 'echo x > notes.txt', `ls ${B} 2>&1 >/dev/null`]) {
+  for (const cmd of [`grep -rn foo ${B}`, `cat ${B}/x > ${A}/copy`, `git -C ${B} log --oneline`, `git -C ${B} branch -a`,
+    'echo x > notes.txt', `ls ${B} 2>&1 >/dev/null`, `sed -n '1,5p' ${B}/f`, `sed -i -e '/a/d' ${A}/f`]) {
     assert.equal(pre(session(), 'Bash', { command: cmd }), null, cmd);
   }
 });
 
-test('R2 asks on blanket staging, and not on explicit pathspecs', () => {
+test('R2 asks on blanket staging, every time, and not on explicit pathspecs', () => {
   for (const cmd of ['git add -A', 'git add .', 'git add --all && git commit -m x', 'git commit -am "fix"', 'git commit -a -m x', `git -C ${A} add -A`]) {
     assert.equal(pre(session(), 'Bash', { command: cmd })?.hookSpecificOutput.permissionDecision, 'ask', cmd);
   }
-  for (const cmd of ['git add lib/a.dart', 'git commit -m "add -A later"', 'git commit --amend --no-edit', 'git commit -m x -- a.txt', 'git status']) {
+  const s = session();
+  pre(s, 'Bash', { command: 'git add -A' });
+  assert.equal(pre(s, 'Bash', { command: 'git add -A' })?.hookSpecificOutput.permissionDecision, 'ask', 'asks again');
+  for (const cmd of ['git add lib/a.dart', 'git add -A lib/', 'git commit -m "add -A later"', 'git commit --amend --no-edit', 'git commit -m x -- a.txt', 'git status']) {
     assert.equal(blanketGit(cmd), false, cmd);
   }
 });
@@ -125,6 +145,8 @@ test('R4 tells on cat of a file over 100 KB, not on a small one', () => {
   assert.match(pre(s, 'Bash', { command: 'cat big.json' }).systemMessage, /R4/);
   assert.equal(pre(s, 'Bash', { command: `less ${path.join(A, 'big.json')}` }), null, 'once per file');
   assert.equal(pre(session(), 'Bash', { command: 'cat small.txt' }), null);
+  assert.equal(pre(session(), 'Bash', { command: 'cat big.json | head -20' }), null, 'piped');
+  assert.equal(pre(session(), 'Bash', { command: 'cat big.json > /dev/null' }), null, 'redirected');
 });
 
 test('R5 tells at the 25th Figma screenshot or use_figma', () => {

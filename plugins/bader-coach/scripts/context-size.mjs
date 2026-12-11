@@ -49,7 +49,8 @@ export function check(input) {
   const state = loadState(input.session_id, input.cwd);
   const cfg = loadConfig(state.repo);
   if (cfg.off.includes('CTX')) return null;
-  const limit = Number(process.env.CONTEXT_WARN_TOKENS || cfg.context.limit);
+  const asked = Number(process.env.CONTEXT_WARN_TOKENS || cfg.context.limit);
+  const limit = Number.isFinite(asked) && asked > 0 ? asked : 150000;
   if (state.given['CTX:session']) return null;
   const ctx = lastContext(input.transcript_path);
   if (ctx === null || ctx < limit) {

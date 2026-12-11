@@ -11,7 +11,8 @@
 //
 // Config, last one wins: DEFAULTS, then ~/.claude/coach.json (user), then
 // <session repo>/.claude/coach.json (team). Shape: {"off": ["R3"], "R3": {"limit": 30}, "ignore": ["~/x"]}.
-// State: <os tmpdir>/claude-coach/<session_id>.json. Each warning is given once per session per subject.
+// State: <os tmpdir>/claude-coach-<user>/<session_id>.json. A tell is given once per session per subject;
+// R1 asks until an edit in that repo runs (PostToolUse marks it), R2 asks every time.
 // Every warning given appends one line to ~/.claude/coach-log.jsonl (date, rule, repos; no file content).
 // Fail open: any error prints nothing and exits 0. No child processes, no dependencies.
 
@@ -32,7 +33,7 @@ export const DEFAULTS = {
 const STATE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const GIT_WRITE = new Set(['add', 'commit', 'push', 'merge', 'rebase', 'reset', 'checkout', 'switch',
-  'stash', 'apply', 'am', 'cherry-pick', 'revert', 'rm', 'mv', 'restore', 'pull', 'tag', 'branch']);
+  'stash', 'apply', 'am', 'cherry-pick', 'revert', 'rm', 'mv', 'restore', 'pull']);
 
 // ---------- environment (overridable in tests) ----------
 
@@ -41,7 +42,10 @@ export function homeDir() {
 }
 
 function stateDir() {
-  return process.env.COACH_STATE_DIR || path.join(os.tmpdir(), 'claude-coach');
+  if (process.env.COACH_STATE_DIR) return process.env.COACH_STATE_DIR;
+  let user = 'user';
+  try { user = os.userInfo().username.replace(/[^A-Za-z0-9_.-]/g, '_') || user; } catch { /* keep default */ }
+  return path.join(os.tmpdir(), `claude-coach-${user}`);
 }
 
 export const IO = {
@@ -131,7 +135,8 @@ export function ignored(p, cfg) {
 // ---------- shell parsing (enough for the rules, not a full shell) ----------
 
 // Splits a command into segments (on && || ; | & and newlines). Each segment is a list of
-// {w: word} and {op: '>'} (an output redirect; the next word is its target).
+// {w: word} and {op: '>'} (an output redirect; the next word is its target); a segment followed
+// by a pipe carries `pipe: true`.
 export function tokenize(cmd) {
   const segs = [[]];
   let cur = '';
@@ -153,8 +158,9 @@ export function tokenize(cmd) {
     if (/\s/.test(c) && c !== '\n') { push(); continue; }
     if (c === '\n' || c === ';' || c === '|' || (c === '&' && n !== '>')) {
       push();
+      const pipe = c === '|' && n !== '|';
       if ((c === '|' || c === '&') && n === c) i++;
-      if (seg().length) segs.push([]);
+      if (seg().length) { if (pipe) seg().pipe = true; segs.push([]); }
       continue;
     }
     if (c === '>' || (c === '&' && n === '>')) {
@@ -192,7 +198,7 @@ function shape(segment) {
     words.push(t.w);
   }
   while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'sudo')) words.shift();
-  return { cmd: words[0] || '', args: words.slice(1), redirects };
+  return { cmd: words[0] || '', args: words.slice(1), redirects, pipe: Boolean(segment.pipe) };
 }
 
 function gitParts(args) {
@@ -214,7 +220,11 @@ export function blanketGit(cmd) {
     const { cmd: c, args } = shape(s);
     if (base(c) !== 'git') continue;
     const { sub, rest } = gitParts(args);
-    if (sub === 'add' && rest.some((a) => a === '-A' || a === '--all' || a === '.')) return true;
+    if (sub === 'add') {
+      const specs = rest.filter((a) => !a.startsWith('-'));
+      if (specs.includes('.')) return true;
+      if (rest.some((a) => a === '-A' || a === '--all') && !specs.length) return true;
+    }
     if (sub === 'commit') {
       for (let i = 0; i < rest.length; i++) {
         const a = rest[i];
@@ -226,11 +236,11 @@ export function blanketGit(cmd) {
   return false;
 }
 
-// R1b: the paths a command writes into. Relative targets resolve against a `cd <abs> &&` before
-// them; with no such cd they are the session's own repo and are left out.
-export function bashWriteTargets(cmd) {
+// R1b: the paths a command writes into. Relative paths resolve against a `cd <dir> &&` before
+// them, else against the shell's current folder (cwd), which a cd in an earlier call may have moved.
+export function bashWriteTargets(cmd, cwd) {
   const out = [];
-  let cdDir = null;
+  let cdDir = cwd || null;
   const add = (p) => {
     if (!p) return;
     if (isAbs(p)) out.push(expand(p));
@@ -239,12 +249,11 @@ export function bashWriteTargets(cmd) {
   for (const s of tokenize(cmd)) {
     const { cmd: c, args, redirects } = shape(s);
     const name = base(c);
-    if (name === 'cd') { cdDir = args[0] && isAbs(args[0]) ? expand(args[0]) : cdDir; continue; }
+    if (name === 'cd') { if (args[0] && args[0] !== '-') cdDir = expand(args[0], cdDir); continue; }
     redirects.forEach(add);
-    const files = args.filter((a) => !a.startsWith('-'));
-    if (name === 'tee') files.forEach(add);
+    if (name === 'tee') args.filter((a) => !a.startsWith('-')).forEach(add);
     if (name === 'sed' && args.some((a) => a === '--in-place' || /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place='))) {
-      files.slice(1).forEach(add);
+      sedFiles(args).forEach(add);
     }
     if (name === 'git') {
       const { dir, sub } = gitParts(args);
@@ -257,15 +266,30 @@ export function bashWriteTargets(cmd) {
   return out.filter((p) => p && !p.startsWith('/dev/'));
 }
 
-// R4: files a pager or cat dumps whole.
+// The file operands of a sed call: a script given by -e/-f is not one; with neither, the first
+// operand is the script.
+function sedFiles(args) {
+  const files = [];
+  let script = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-e' || a === '-f' || a === '--expression' || a === '--file') { script = true; i++; continue; }
+    if (/^--(expression|file)=/.test(a)) { script = true; continue; }
+    if (!a.startsWith('-')) files.push(a);
+  }
+  return script ? files : files.slice(1);
+}
+
+// R4: files cat or a pager dumps whole into the output. Piped or redirected output does not reach
+// the context whole, so it is left out.
 export function dumpedFiles(cmd, cwd) {
   const out = [];
   let cdDir = null;
   for (const s of tokenize(cmd)) {
-    const { cmd: c, args } = shape(s);
+    const { cmd: c, args, redirects, pipe } = shape(s);
     const name = base(c);
-    if (name === 'cd') { cdDir = args[0] ? expand(args[0], cdDir || cwd) : cdDir; continue; }
-    if (!['cat', 'less', 'type'].includes(name)) continue;
+    if (name === 'cd') { if (args[0] && args[0] !== '-') cdDir = expand(args[0], cdDir || cwd); continue; }
+    if (!['cat', 'less', 'type'].includes(name) || pipe || redirects.length) continue;
     for (const a of args) if (!a.startsWith('-')) out.push(expand(a, cdDir || cwd));
   }
   return out;
@@ -347,8 +371,13 @@ export const MESSAGES = {
 };
 
 // Returns the hook's JSON output, or null for silence.
+//
+// The ask rules are never marked as given by the ask itself, because the person may say no and
+// Claude may try again. R1 is marked when the edit really ran (PostToolUse), so it asks once per
+// repo per session after a yes. R2 asks every time.
 export function run(input) {
-  if (!input || input.hook_event_name && input.hook_event_name !== 'PreToolUse') return null;
+  const event = input?.hook_event_name || 'PreToolUse';
+  if (!input || (event !== 'PreToolUse' && event !== 'PostToolUse')) return null;
   const tool = input.tool_name || '';
   const ti = input.tool_input || {};
   const sid = input.session_id;
@@ -363,8 +392,7 @@ export function run(input) {
   const fire = (rule, level, subject, msg, extra = {}) => {
     const key = `${rule}:${subject}`;
     if (state.given[key]) return;
-    state.given[key] = 1;
-    dirty = true;
+    if (level === 'tell') { state.given[key] = 1; dirty = true; }
     fired.push({ rule, level, msg });
     logFire({ rule, level, repo: repoName(state.repo), ...extra });
   };
@@ -373,6 +401,16 @@ export function run(input) {
     const r = findRepo(p);
     return r && !same(r, state.repo) ? r : null;
   };
+
+  if (event === 'PostToolUse') {
+    // The edit ran, so the person said yes to R1 for that repo (or no ask was needed).
+    if (EDIT_TOOLS.has(tool)) {
+      const r = otherRepo(expand(ti.file_path || ti.notebook_path, cwd));
+      if (r && !state.given[`R1:${r}`]) { state.given[`R1:${r}`] = 1; dirty = true; }
+    }
+    if (dirty) saveState(sid, state);
+    return null;
+  }
 
   if (EDIT_TOOLS.has(tool) && on('R1')) {
     const p = expand(ti.file_path || ti.notebook_path, cwd);
@@ -383,7 +421,7 @@ export function run(input) {
   if (tool === 'Bash' && typeof ti.command === 'string') {
     const c = ti.command;
     if (on('R1b')) {
-      for (const p of bashWriteTargets(c)) {
+      for (const p of bashWriteTargets(c, cwd)) {
         const r = otherRepo(p);
         if (r) fire('R1b', 'tell', r, MESSAGES.R1b(repoName(r), repoName(state.repo)), { target: repoName(r) });
       }

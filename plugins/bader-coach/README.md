@@ -4,6 +4,9 @@ A Claude Code plugin that warns when Claude is used against the org's rules or t
 set of hooks: it never edits anything, it only asks before an action or tells about it. Node only, no
 dependencies, no child processes, so it runs the same on Linux, macOS and Windows.
 
+It needs `node` on the `PATH` (any version from 18). Without it every hook call fails with an error
+line and nothing is checked; `node --version` tells.
+
 ## Install
 
 Once per machine, at user scope, so it covers every folder (the all-repos workspace chat included):
@@ -40,16 +43,22 @@ update is not picked up.
 ## The rules
 
 The session's repo is the repo of the session's **first** working folder; a later `cd` does not move it.
-A git worktree counts as its main repo. Each warning is given once per session per subject (a repo, a
-file).
+A git worktree counts as its main repo. In a Bash command, a relative path counts from the shell's
+current folder, so a shell left in another repo by an earlier `cd` counts as that repo.
+
+How often:
+- a **tell** is given once per session per subject (a repo, a file);
+- R1 asks for each edit in that repo until one runs; after a yes it is quiet for that repo for the
+  rest of the session, while after a no it asks again;
+- R2 asks every time.
 
 | # | When | Level | Why |
 |---|---|---|---|
 | R1 | Edit, Write or NotebookEdit on a file in another repo than the session's | ask | That repo's `CLAUDE.md`, rules and MCP never load here, and the context grows fast. Work on a repo from a chat opened on its folder. |
 | R1b | A Bash command that writes into another repo (`sed -i`, `>`, `tee`, `git -C <path> commit`, `cd <path> &&` then a write) | tell | Same reason, for the shell route. |
-| R2 | `git add -A`, `git add .`, `git add --all`, `git commit -a` | ask | Org rule: commits name explicit pathspecs, so unrelated work never lands in the same commit. |
+| R2 | `git add .`, `git add -A` or `--all` with no pathspec, `git commit -a` | ask | Org rule: commits name explicit pathspecs, so unrelated work never lands in the same commit. |
 | R3 | More than 15 Read or Grep calls into one other repo in a session | tell | Reading a whole other repo fills the context. Read the one fact by path, or open a chat there. |
-| R4 | `cat`, `less` or `type` of one file over 100 KB | tell | The whole file enters the context; `Read` with `offset`/`limit` or `grep` does not. |
+| R4 | `cat`, `less` or `type` of one file over 100 KB, when its output is not piped or redirected | tell | The whole file enters the context; `Read` with `offset`/`limit` or `grep` does not. |
 | R5 | 25 or more `get_screenshot` / `use_figma` calls in a session | tell | Every screenshot grows the context; long Figma sessions are the costliest. |
 | CTX | The context passes 150k tokens (checked when a prompt is sent) | tell | Every turn re-sends the whole context. Finish the request, then `/clear`. |
 
@@ -81,7 +90,7 @@ R5 warning points at (a repo's Figma turn rules). `CONTEXT_WARN_TOKENS` in the e
 
 ## What it records
 
-- `<os temp>/claude-coach/<session_id>.json`: the session's first folder, its repo, the warnings already
+- `<os temp>/claude-coach-<user>/<session_id>.json`: the session's first folder, its repo, the warnings already
   given and the counters. Files older than 7 days are deleted.
 - `~/.claude/coach-log.jsonl`: one line per warning given, with the date, the rule, the level and repo
   names. Never a command or file content. Read it to see which rules fire, and tune them.
@@ -90,6 +99,8 @@ R5 warning points at (a repo's Figma turn rules). `CONTEXT_WARN_TOKENS` in the e
 
 1. In `scripts/coach.mjs`, add its message to `MESSAGES` and its check in `run()`, calling
    `fire(rule, level, subject, message)`. Use `ask` only for a written org rule; everything else is `tell`.
+   A tell is marked as given when it fires; an ask is not, since the person may say no (see R1's
+   PostToolUse branch for marking one after a yes).
    A default limit goes in `DEFAULTS`.
 2. If it needs a new tool, add the tool to the `matcher` in `hooks/hooks.json`.
 3. In `scripts/coach.test.mjs`, a test where it fires, one where it stays silent, and one where a repeat
