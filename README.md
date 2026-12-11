@@ -28,8 +28,10 @@ tracked in chat, in a pasted prompt or in a local list.
 | `.github/workflows/sync-labels.yml` | Runs the label sync on every change to `labels.json`, every Monday, and on demand. |
 | `claude/hooks/sync-workspace.py` | Claude Code `SessionStart` hook: keeps the workspace `CLAUDE.md` (the folder that holds every repo) a copy of its source in the private vault. Installed by the vault's `setup-machine` prompt. |
 | `claude/CLAUDE-MD-STRUCTURE.md` | Where new agent knowledge goes in any repo (`CLAUDE.md`, `.claude/rules/`, `docs/`), and the steps to add or edit a rule. `claude/check-claude-md.mjs` enforces it. |
-| `claude/hooks/context-size.py` | Claude Code `UserPromptSubmit` hook: past 150k tokens of context, tells Claude to finish the request and ask for `/clear`. Every turn re-sends the whole context, so long sessions are the main cost. |
+| `claude/hooks/context-size.py` | Claude Code `UserPromptSubmit` hook: past 150k tokens of context, tells Claude to finish the request and ask for `/clear`. Every turn re-sends the whole context, so long sessions are the main cost. Replaced by the `CTX` rule of `bader-coach` (below); kept until every machine has moved to the plugin. |
 | `claude/check-claude-md.mjs` | Reports a `CLAUDE.md` over 200 lines, or one growing a dated feature log. |
+| `.claude-plugin/marketplace.json` | Makes this repo a Claude Code plugin marketplace named `baderOrg`. |
+| `plugins/bader-coach/` | Claude Code plugin: warns when Claude is used against the org rules or the costly way (another repo edited from this chat, blanket `git add`, heavy reads, a big context). Install: `claude plugin marketplace add baderOrg/.github`, then `claude plugin install bader-coach@baderOrg --scope user`. Rules and config in its [README](plugins/bader-coach/README.md). |
 | `.github/workflows/check-claude-md.yml` | Reusable, report only: a repo calls it to run that check on its pull requests. |
 
 ## How an issue moves
