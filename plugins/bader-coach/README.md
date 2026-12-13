@@ -61,7 +61,7 @@ How often:
 | R3 | More than 15 Read or Grep calls into one other repo in a session | tell | Reading a whole other repo fills the context. Read the one fact by path, or open a chat there. |
 | R4 | `cat`, `less`, `type` or `Get-Content` of one file over 100 KB, when its output is not piped, redirected or cut with `-Head`/`-Tail` | tell | The whole file enters the context; `Read` with `offset`/`limit` or `grep` does not. |
 | R5 | 25 or more `get_screenshot` / `use_figma` calls in a session | tell | Every screenshot grows the context; long Figma sessions are the costliest. |
-| CTX | The context passes 150k tokens (checked when a prompt is sent) | tell | Every turn re-sends the whole context. Finish the request, then `/clear`. |
+| CTX | The context passes 120k tokens (checked when a prompt is sent) | tell | Every turn re-sends the whole context. Claude ends the reply with one ready line: `/clear` when the task is finished, a `/compact` with a keep/drop list in the middle of one. |
 
 - **ask** shows a confirm prompt with the reason (labelled `[plugin:bader-coach]`), in auto mode too.
 - **tell** shows a line to the person and adds the same line to Claude's context. The call goes on.

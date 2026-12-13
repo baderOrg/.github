@@ -7,8 +7,9 @@
 //
 // It reads transcript_path from the hook input and takes the last assistant usage in it. When
 // input + cache read + cache write passes the limit (config "context": {"limit": N}, or the
-// CONTEXT_WARN_TOKENS variable, default 150000) it warns once per session: the user sees a
-// systemMessage and Claude gets the instruction. Below the limit it prints nothing. Fail open.
+// CONTEXT_WARN_TOKENS variable, default 120000) it warns once per session: the user sees a
+// systemMessage and Claude gets the instruction: end the reply with one ready line, /clear when the
+// task is finished or a /compact with a keep/drop list in the middle of one. Below the limit it prints nothing. Fail open.
 
 import fs from 'node:fs';
 import { loadState, saveState, loadConfig, logFire, readStdin } from './coach.mjs';
@@ -50,7 +51,7 @@ export function check(input) {
   const cfg = loadConfig(state.repo);
   if (cfg.off.includes('CTX')) return null;
   const asked = Number(process.env.CONTEXT_WARN_TOKENS || cfg.context.limit);
-  const limit = Number.isFinite(asked) && asked > 0 ? asked : 150000;
+  const limit = Number.isFinite(asked) && asked > 0 ? asked : 120000;
   if (state.given['CTX:session']) return null;
   const ctx = lastContext(input.transcript_path);
   if (ctx === null || ctx < limit) {
@@ -62,10 +63,10 @@ export function check(input) {
   logFire({ rule: 'CTX', level: 'tell', tokens: ctx });
   const k = Math.floor(ctx / 1000);
   return {
-    systemMessage: `bader-coach: الـ context وصل ${k}k token، وكل رسالة بتبعته كله من الأول. خلّص الطلب ده، وبعده /clear أو جلسة جديدة.`,
+    systemMessage: `bader-coach: الـ context وصل ${k}k token، وكل رسالة بتبعته كله من الأول. خلّص الطلب ده، وبعده /clear (أو /compact لو المهمة لسه في النص).`,
     hookSpecificOutput: {
       hookEventName: 'UserPromptSubmit',
-      additionalContext: `Context is ${k}k tokens; every turn re-sends all of it. Finish this request, write the repo's handoff if it keeps one, and end your reply by telling the user, in their language, that the context is ${k}k and to run /clear (or open a new session) before the next task.`,
+      additionalContext: `Context is ${k}k tokens; every turn re-sends all of it. Finish this request, update the session ledger or the repo's handoff if one is kept, and make the LAST line of your reply, in the user's language, one ready line: when the task is finished, "/clear" (what matters is saved); in the middle of a task, "/compact keep: decisions, open, deferred; drop: tool output, logs, file dumps".`,
     },
   };
 }
