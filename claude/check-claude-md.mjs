@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// MARKED COPY. The source is plugins/team-workflow/scripts/check-claude-md.mjs in
+// baderOrg/flutter-shared-architecture: change it there first, then copy it here below this
+// block (only the "Where new content goes" line differs). It stays here because
+// .github/workflows/check-claude-md.yml downloads it from this repo's public raw path.
 // Report every CLAUDE.md (and AGENTS.md imported into one) that is too big to load on every turn.
 //
 // Claude Code re-sends each loaded CLAUDE.md with every request, so its size is paid per turn.
