@@ -8,13 +8,40 @@ The source is the vault's system/agent-config/workspace-CLAUDE.md. The target is
 the folder that holds every repo, so Claude Code loads it in each of them. A copy, not a link: a
 link pointing outside a repo is an external import and needs an approval in every repo.
 
+It acts only when the session starts under the target's folder (the workspace root): a session
+opened anywhere else (another company's project, a personal folder) leaves the file untouched and
+prints nothing. The session folder is the `cwd` of the hook input on stdin, or the hook's own
+working folder when there is none.
+
 Prints one line (added to the session context) only when it copied. Never fails a session:
 any problem is reported in one line and the hook exits 0.
 """
 import filecmp
+import json
+import os
 import shutil
 import sys
 from pathlib import Path
+
+
+def session_folder():
+    """The session's folder: the hook input's `cwd`, else this process's working folder."""
+    try:
+        if not sys.stdin.isatty():
+            data = json.loads(sys.stdin.read() or "{}")
+            if isinstance(data, dict) and data.get("cwd"):
+                return Path(data["cwd"]).expanduser()
+    except (OSError, ValueError):
+        pass
+    return Path(os.getcwd())
+
+
+def is_under(path, root):
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
 
 
 def main(argv):
@@ -22,6 +49,8 @@ def main(argv):
         print("sync-workspace: usage: sync-workspace.py <source> <target>")
         return 0
     src, dst = Path(argv[1]).expanduser(), Path(argv[2]).expanduser()
+    if not is_under(session_folder(), dst.parent):
+        return 0
     if not src.is_file():
         print(f"sync-workspace: source not found ({src}); the workspace CLAUDE.md was not checked.")
         return 0
