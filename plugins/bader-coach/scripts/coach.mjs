@@ -27,7 +27,7 @@ export const DEFAULTS = {
   R3: { limit: 15 },
   R4: { kb: 100 },
   R5: { limit: 25, rules: '' },
-  context: { limit: 150000 },
+  context: { limit: 120000 },
 };
 
 const STATE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;

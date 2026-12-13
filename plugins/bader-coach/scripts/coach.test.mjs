@@ -230,14 +230,16 @@ test('tokenize keeps quoted text whole and splits on operators', () => {
 test('context-size warns once past the limit', () => {
   const t = path.join(root, 'transcript.jsonl');
   const usage = (k) => JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 10, cache_read_input_tokens: k * 1000, cache_creation_input_tokens: 0 } } });
-  fs.writeFileSync(t, `${usage(40)}\n`);
+  fs.writeFileSync(t, `${usage(100)}\n`);
   const s = session();
   const input = { session_id: s, hook_event_name: 'UserPromptSubmit', cwd: A, transcript_path: t, prompt: 'x' };
-  assert.equal(hook(CTX, input), null);
-  fs.appendFileSync(t, `${usage(160)}\n{"type":"user"}\n`);
+  assert.equal(hook(CTX, input), null, '100k is under the limit');
+  fs.appendFileSync(t, `${usage(130)}\n{"type":"user"}\n`);
   const out = hook(CTX, input);
-  assert.match(out.systemMessage, /160k/);
-  assert.match(out.hookSpecificOutput.additionalContext, /160k/);
+  assert.match(out.systemMessage, /130k/);
+  assert.match(out.hookSpecificOutput.additionalContext, /130k/);
+  assert.match(out.hookSpecificOutput.additionalContext, /"\/clear"/, 'the ready line for a finished task');
+  assert.match(out.hookSpecificOutput.additionalContext, /\/compact keep:/, 'the ready line mid-task');
   assert.equal(hook(CTX, input), null, 'only once');
 });
 
