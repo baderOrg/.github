@@ -6,7 +6,7 @@ The shared steps of `/raise-request` and `/requests-status` live in [../board/](
 
 | Label | Meaning |
 |---|---|
-| `from:<customer-app \| merchant-app \| merchant-web \| website \| admin \| design \| backend>` | who raised the issue |
+| `from:<customer-app \| courier-app \| merchant-app \| merchant-web \| website \| admin \| design \| backend>` | who raised the issue |
 | `bound:<app>` | that app has used the fix |
 
 **What kind of issue it is goes in the issue type, not in a label** (2026-12-10). The org's issue types are:

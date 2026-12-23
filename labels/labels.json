@@ -1,4 +1,5 @@
 [
+  { "name": "from:courier-app", "color": "1d76db", "description": "Raised by the courier app (flutter-bader-courier-app)" },
   { "name": "from:customer-app", "color": "1d76db", "description": "Raised by the customer app (flutter-bader-customer-app)" },
   { "name": "from:merchant-app", "color": "5319e7", "description": "Raised by the merchant app" },
   { "name": "from:admin", "color": "0e8a16", "description": "Raised by the admin panel" },
